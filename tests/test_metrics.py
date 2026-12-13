@@ -13,7 +13,6 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 import pytest
-from bs4 import BeautifulSoup
 
 import taxodist
 import taxodist.distance as distance
@@ -27,7 +26,7 @@ LABELS = ["A", "B", "C", "D", "E"]
 
 
 def fixture_page(name):
-    return BeautifulSoup((FIXTURES / name).read_text(encoding="utf-8"), "lxml")
+    return fetch._parse_html((FIXTURES / name).read_text(encoding="utf-8"))
 
 
 @pytest.fixture(autouse=True)
@@ -94,13 +93,11 @@ def test_ranks_are_inferred_from_the_form_of_unlabelled_names():
 
 
 def test_the_text_fallback_parser_also_records_ranks():
-    page = BeautifulSoup(
+    page = fetch._parse_html(
         '<html><body><div id="ctl00_divSubject"><b>Homo sapiens</b></div>'
         '<div id="divPageContent">Natura - nature\nClade Biota Wagner 2004\n'
         "Kingdom Animalia Linnaeus, 1758\n[crown] Clade Theria\n"
-        "Genus Homo Linnaeus, 1758\nHomo sapiens Linnaeus, 1758\n</div></body></html>",
-        "lxml",
-    )
+        "Genus Homo Linnaeus, 1758\nHomo sapiens Linnaeus, 1758\n</div></body></html>")
     lineage, ranks = fetch._lineage_and_ranks_from_page(page, "1")
     assert lineage == ["Natura", "Biota", "Animalia", "Theria", "Homo", "Homo sapiens"]
     assert ranks == [None, "Clade", "Kingdom", "Clade", "Genus", "Species"]
@@ -413,7 +410,7 @@ def test_taxo_distance_closest_relative_and_focal_distances_accept_a_metric(_get
 @patch("taxodist.distance.lineage_ranks", return_value=None)
 def test_ranked_taxo_distance_returns_none_when_ranks_cannot_be_retrieved(_ranks, capsys):
     assert taxodist.taxo_distance("Nothing", "Tyrannosaurus", metric="ranked") is None
-    assert "Could not retrieve lineage for Nothing" in capsys.readouterr().out
+    assert "Could not retrieve lineage for Nothing" in capsys.readouterr().err
 
 
 def test_print_taxodist_result_shows_the_metric(capsys):

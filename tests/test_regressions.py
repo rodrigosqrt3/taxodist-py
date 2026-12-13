@@ -266,4 +266,4 @@ def test_version_is_single_sourced():
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert 'dynamic = ["version"]' in pyproject
     assert 'version = {attr = "taxodist._version.__version__"}' in pyproject
-    assert taxodist.__version__ == "1.1.0"
+    assert taxodist.__version__ == "1.2.0"

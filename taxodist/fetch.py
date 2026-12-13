@@ -1,3 +1,4 @@
+import itertools
 import math
 import numbers
 import os
@@ -10,8 +11,8 @@ import warnings
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
 import requests
-from bs4 import BeautifulSoup
-from bs4.element import NavigableString, Tag, PreformattedString
+import lxml.etree as _etree
+import lxml.html as _lxml_html
 import numpy as np
 import pandas as pd
 
@@ -237,17 +238,71 @@ def _trimws(text):
     return re.sub(r"^[ \t\r\n]+|[ \t\r\n]+$", "", text)
 
 
+def _parse_html(text):
+    """
+    Parse an HTML page with lxml (libxml2's HTML parser, which recovers from
+    malformed markup) and return its root ``<html>`` element. An empty page
+    gives an empty ``<html>`` element.
+    """
+    parser = _lxml_html.HTMLParser(encoding="utf-8")
+    try:
+        return _lxml_html.document_fromstring(text.encode("utf-8"), parser=parser)
+    except _etree.ParserError:
+        return _lxml_html.document_fromstring("<html></html>")
+
+
+#: Elements whose text is not part of the text of their ancestors (script and
+#: style contents, templates, and ruby annotations).
+_NON_TEXT_TAGS = frozenset(("script", "style", "template", "rt", "rp"))
+
+
+def _text_of(element):
+    """
+    All the text of an element, concatenated without separators. Comments,
+    processing instructions, and the elements of ``_NON_TEXT_TAGS`` are left
+    out.
+    """
+    parts = []
+
+    def walk(node):
+        if node.text:
+            parts.append(node.text)
+        for child in node:
+            if isinstance(child.tag, str) and child.tag not in _NON_TEXT_TAGS:
+                walk(child)
+            if child.tail:
+                parts.append(child.tail)
+
+    walk(element)
+    return "".join(parts)
+
+
+def _find_all_links(element, pattern):
+    """Descendant <a> elements whose ``href`` contains a match of ``pattern``."""
+    return [
+        link for link in element.iter("a")
+        if re.search(pattern, link.get("href", ""))
+    ]
+
+
+def _element_by_id(page, identifier):
+    """First element with the given ``id`` attribute, or None."""
+    found = page.xpath("//*[@id=$value]", value=identifier)
+    return found[0] if found else None
+
+
 def _class_attr(tag):
-    """The ``class`` attribute of ``tag`` as a single string, or None."""
+    """
+    The ``class`` attribute of ``tag`` with its whitespace normalised to
+    single spaces, or None.
+    """
     value = tag.get("class")
     if value is None:
         return None
-    if isinstance(value, (list, tuple)):
-        return " ".join(value)
-    return str(value)
+    return " ".join(value.split())
 
 
-def _parse_search_rows(soup):
+def _parse_search_rows(page):
     """
     Return unique ``{"id", "name"}`` candidates from a TaxonList page.
 
@@ -258,12 +313,12 @@ def _parse_search_rows(soup):
     """
     results = []
     seen = set()
-    for row in soup.find_all("tr"):
-        text = row.get_text().strip()
+    for row in page.iter("tr"):
+        text = _text_of(row).strip()
         if re.search(_ASTRONOMICAL_PATTERN, text, flags=re.IGNORECASE):
             continue
 
-        links = row.find_all("a", href=re.compile(r"TaxonTree"))
+        links = _find_all_links(row, r"TaxonTree")
         if not links:
             continue
         valid_links = [a for a in links if _class_attr(a) == "Valid"]
@@ -354,7 +409,7 @@ def _keep_lineage_node(lineage, taxon):
     return keep
 
 
-def _parse_hierarchy(soup):
+def _parse_hierarchy(page):
     """
     Parse the classification tree of a TaxonTree page.
 
@@ -370,7 +425,7 @@ def _parse_hierarchy(soup):
     the leading run of strictly increasing indentation is kept and
     ``self_missing`` is True.
     """
-    container = soup.select_one("#ctl00_cphTabContent_divHierarchy")
+    container = _element_by_id(page, "ctl00_cphTabContent_divHierarchy")
     if container is None:
         return None
 
@@ -382,33 +437,35 @@ def _parse_hierarchy(soup):
 
     def visit(node):
         nonlocal indent
-        for child in node.children:
-            if isinstance(child, NavigableString):
-                # Comments, CDATA, doctypes, etc. are not text() nodes.
-                if isinstance(child, PreformattedString):
-                    continue
-                indent += str(child).count(" ")
-            elif isinstance(child, Tag):
-                if child.name == "br":
+        # Text is the node's own text and the tails of its children; comments
+        # and processing instructions (whose tag is not a string) are skipped,
+        # but not their tails.
+        if node.text:
+            indent += node.text.count("\xa0")
+        for child in node:
+            if isinstance(child.tag, str):
+                if child.tag == "br":
                     indent = 0
-                elif child.name in ("a", "span"):
+                elif child.tag in ("a", "span"):
                     row(child)
                 else:
                     visit(child)
+            if child.tail:
+                indent += child.tail.count("\xa0")
 
     def row(tag):
         if _class_attr(tag) in ("Ordinal", "Small"):
             return
-        bold = tag.find("b")
+        bold = next(tag.iterdescendants("b"), None)
         if bold is None:
             return
-        name = re.sub(r"\s+", " ", _trimws(bold.get_text()))
+        name = re.sub(r"\s+", " ", _trimws(_text_of(bold)))
         if not name:
             return
         names.append(name)
-        ranks.append(_rank_before_name(tag.get_text(), name))
+        ranks.append(_rank_before_name(_text_of(tag), name))
         indents.append(indent)
-        is_self.append(tag.name == "span")
+        is_self.append(tag.tag == "span")
 
     visit(container)
     if not names:
@@ -467,36 +524,36 @@ def _rank_from_name(name):
     return None
 
 
-def _lineage_from_page(soup, taxon_id):
+def _lineage_from_page(page, taxon_id):
     """
     Extract the raw lineage (before trimming at Biota) of a TaxonTree page.
 
     Uses the structured hierarchy block when present and falls back to text
     parsing otherwise. Repeated names are collapsed to their first occurrence.
     """
-    return _lineage_and_ranks_from_page(soup, taxon_id)[0]
+    return _lineage_and_ranks_from_page(page, taxon_id)[0]
 
 
-def _lineage_and_ranks_from_page(soup, taxon_id):
+def _lineage_and_ranks_from_page(page, taxon_id):
     """
     Like ``_lineage_from_page()``, but returns ``(lineage, ranks)`` where
     ``ranks`` holds the rank of every node (None when it has none). This is
     the equivalent of the "ranks" attribute of R's ``.lineage_from_page()``.
     """
-    subject = soup.select_one("#ctl00_divSubject b")
+    subject = next(iter(page.xpath('//*[@id="ctl00_divSubject"]//b')), None)
     current_name = None
     if subject is not None:
-        current_name = _trimws(re.sub("[†‡ᵀ?]", "", subject.get_text().strip()))
+        current_name = _trimws(re.sub("[†‡ᵀ?]", "", _text_of(subject).strip()))
 
-    structured = _parse_hierarchy(soup)
+    structured = _parse_hierarchy(page)
     if structured is not None:
         lineage, ranks, self_missing = structured
         if self_missing and current_name and lineage[-1] != current_name:
-            subject_text = soup.select_one("#ctl00_divSubject").get_text()
+            subject_text = _text_of(_element_by_id(page, "ctl00_divSubject"))
             lineage = lineage + [current_name]
             ranks = ranks + [_rank_before_name(subject_text, current_name)]
     else:
-        lineage, ranks = _parse_lineage_text(soup, current_name, taxon_id)
+        lineage, ranks = _parse_lineage_text(page, current_name, taxon_id)
     seen = set()
     out_lineage, out_ranks = [], []
     for node, rank in zip(lineage, ranks):
@@ -508,7 +565,7 @@ def _lineage_and_ranks_from_page(soup, taxon_id):
     return out_lineage, out_ranks
 
 
-def _parse_lineage_text(soup, current_name, taxon_id):
+def _parse_lineage_text(page, current_name, taxon_id):
     """
     Fallback parser for pages without the structured hierarchy block.
 
@@ -516,9 +573,9 @@ def _parse_lineage_text(soup, current_name, taxon_id):
     markers, and author strings are removed with regular expressions.
     Returns ``(lineage, ranks)``.
     """
-    content = soup.select_one("#divPageContent")
+    content = _element_by_id(page, "divPageContent")
     if current_name is not None and content is not None:
-        tree_text = content.get_text().strip()
+        tree_text = _text_of(content).strip()
         raw_lines = [_trimws(line) for line in tree_text.split("\n")]
         raw_lines = [line for line in raw_lines if line]
         tree_start = next(
@@ -537,7 +594,7 @@ def _parse_lineage_text(soup, current_name, taxon_id):
         )
         texts = raw_lines[:cutoff + 1] if cutoff is not None else raw_lines
     else:
-        links = soup.find_all("a", href=re.compile(r"TaxonTree"))
+        links = _find_all_links(page, r"TaxonTree")
         links = [a for a in links if re.search(r"id=[0-9]", a.get("href", ""))]
         own_pattern = re.compile(f"id={re.escape(str(taxon_id))}($|&)")
         own_idx = [
@@ -545,7 +602,7 @@ def _parse_lineage_text(soup, current_name, taxon_id):
         ]
         if own_idx:
             links = links[:max(own_idx) + 1]
-        texts = [a.get_text().strip() for a in links]
+        texts = [_text_of(a).strip() for a in links]
 
     lineage, ranks = [], []
     for text in texts:
@@ -719,7 +776,7 @@ def save_cache(file=None):
     data[_PARSER_VERSION_KEY] = _PARSER_VERSION
     with open(file, 'wb') as f:
         pickle.dump(data, f, protocol=pickle.HIGHEST_PROTOCOL)
-    print(f"Cache saved to '{file}' ({len(data)} entries).")
+    _message(f"Cache saved to '{file}' ({len(data)} entries).")
     return file
 
 
@@ -808,7 +865,7 @@ def load_cache(file=None):
     }
     # Modify the active cache only after the complete file has been validated.
     _taxodist_cache.update(data)
-    print(f"Cache loaded from '{file}' ({len(data)} entries).")
+    _message(f"Cache loaded from '{file}' ({len(data)} entries).")
     return None
 
 def cache_info():
@@ -910,11 +967,11 @@ def _lookup_taxonomicon_id(taxon, verbose=False):
     cache_key = f"id_{taxon}"
     if cache_key in _taxodist_cache:
         if verbose:
-            print(f"Using cached ID for {taxon}")
+            _message(f"Using cached ID for {taxon}")
         return _taxodist_cache[cache_key], "found"
 
     if verbose:
-        print(f"Searching Taxonomicon for {taxon}...")
+        _message(f"Searching Taxonomicon for {taxon}...")
 
     unreachable = (
         "Cannot reach The Taxonomicon server.\n"
@@ -931,14 +988,14 @@ def _lookup_taxonomicon_id(taxon, verbose=False):
         return None, "retrieval_error"
 
     try:
-        soup = BeautifulSoup(res.text, "lxml")
+        page = _parse_html(res.text)
     except Exception:
         warnings.warn("Could not parse the response from The Taxonomicon.")
         return None, "retrieval_error"
 
     bio_ids = []
     lineage_failed = False
-    for candidate in _parse_search_rows(soup):
+    for candidate in _parse_search_rows(page):
         candidate_lin = get_lineage_by_id(candidate["id"], clean=True, verbose=False)
         if candidate_lin is None:
             lineage_failed = True
@@ -969,7 +1026,7 @@ def _lookup_taxonomicon_id(taxon, verbose=False):
         if lineage_failed:
             return None, "retrieval_error"
         if verbose:
-            print(f"{taxon} not found in Taxonomicon")
+            _message(f"{taxon} not found in Taxonomicon")
         return None, "not_found"
 
     if len(bio_ids) > 1:
@@ -986,7 +1043,7 @@ def _lookup_taxonomicon_id(taxon, verbose=False):
     final_id = bio_ids[0]["id"]
     _taxodist_cache[cache_key] = final_id
     if verbose:
-        print(f"Found {taxon} with ID {final_id}")
+        _message(f"Found {taxon} with ID {final_id}")
 
     return final_id, "found"
 
@@ -1042,7 +1099,7 @@ def get_lineage_by_id(taxon_id, clean=True, verbose=False):
 
     if cache_key in _taxodist_cache:
         if verbose:
-            print(f"Using cached lineage for ID {taxon_id}")
+            _message(f"Using cached lineage for ID {taxon_id}")
         # Return a copy so that callers cannot modify the cached lineage.
         return list(_taxodist_cache[cache_key])
 
@@ -1051,21 +1108,21 @@ def get_lineage_by_id(taxon_id, clean=True, verbose=False):
         res = _http_get(url)
     except requests.exceptions.RequestException:
         if verbose:
-            print(f"Could not retrieve lineage for ID {taxon_id}")
+            _message(f"Could not retrieve lineage for ID {taxon_id}")
         return None
     if res.status_code != 200:
         if verbose:
-            print(f"Could not retrieve lineage for ID {taxon_id}")
+            _message(f"Could not retrieve lineage for ID {taxon_id}")
         return None
 
     try:
-        soup = BeautifulSoup(res.text, "lxml")
+        page = _parse_html(res.text)
     except Exception:
         if verbose:
-            print(f"Could not parse lineage for ID {taxon_id}")
+            _message(f"Could not parse lineage for ID {taxon_id}")
         return None
 
-    lineage, ranks = _lineage_and_ranks_from_page(soup, taxon_id)
+    lineage, ranks = _lineage_and_ranks_from_page(page, taxon_id)
     if not lineage:
         return None
 
@@ -1186,7 +1243,7 @@ def get_lineage(taxon, clean=True, verbose=False):
     resolved_key = f"resolved_lineage_{int(bool(clean))}_{taxon_str}"
     if not is_id and resolved_key in _taxodist_cache:
         if verbose:
-            print(f"Using cached resolved lineage for {taxon_str}")
+            _message(f"Using cached resolved lineage for {taxon_str}")
         return list(_taxodist_cache[resolved_key])
 
     if is_id:
@@ -1275,35 +1332,35 @@ def _taxo_search_details(taxon, verbose=False):
     """Return a structured Taxonomicon search result for internal callers."""
     taxon = _normalize_taxon(taxon)
     if verbose:
-        print(f"Searching Taxonomicon for '{taxon}'...")
+        _message(f"Searching Taxonomicon for '{taxon}'...")
 
     try:
         res = _http_get(_search_url(taxon))
     except requests.exceptions.RequestException:
         if verbose:
-            print("Could not reach Taxonomicon")
+            _message("Could not reach Taxonomicon")
         return {"status": "retrieval_error", "results": None}
     if res.status_code != 200:
         if verbose:
-            print("Could not reach Taxonomicon")
+            _message("Could not reach Taxonomicon")
         return {"status": "retrieval_error", "results": None}
 
     try:
-        soup = BeautifulSoup(res.text, "lxml")
+        page = _parse_html(res.text)
     except Exception:
         if verbose:
-            print("Could not parse the Taxonomicon response")
+            _message("Could not parse the Taxonomicon response")
         return {"status": "retrieval_error", "results": None}
 
-    results = _parse_search_rows(soup)
+    results = _parse_search_rows(page)
     if not results:
         if verbose:
-            print("No matches found.")
+            _message("No matches found.")
         return {"status": "not_found", "results": None}
 
     frame = pd.DataFrame(results)
     if verbose:
-        print(f"Found {len(frame)} entries.")
+        _message(f"Found {len(frame)} entries.")
     return {"status": "ok", "results": frame}
 
 
@@ -1346,8 +1403,29 @@ RESOLUTION_COLUMNS = [
 ]
 
 
+def _message(*args):
+    """Diagnostic output (progress and verbose messages) goes to stderr."""
+    print(*args, file=sys.stderr)
+
+
 def _utc_timestamp():
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+_SINGLE_CANDIDATE = pd.DataFrame([{"id": "", "name": ""}])
+
+
+def _single_candidate(identifier, name):
+    """
+    One-row candidates frame (columns ``id`` and ``name``). Copying a template
+    and setting its two cells is about three times faster than constructing a
+    DataFrame for every row, which dominated building resolutions of
+    thousands of taxa.
+    """
+    frame = _SINGLE_CANDIDATE.copy()
+    frame.iat[0, 0] = identifier
+    frame.iat[0, 1] = name
+    return frame
 
 
 def _empty_candidates():
@@ -1359,8 +1437,10 @@ def _empty_candidates():
 class TaxodistResolution(pd.DataFrame):
     """A pandas resolution table with source provenance."""
 
-    _metadata = ["source", "source_url", "retrieved_at"]
+    _metadata = ["source", "source_url", "retrieved_at", "cleaning", "fuzzy"]
     _taxodist_resolution = True
+    cleaning = None
+    fuzzy = None
 
     @property
     def _constructor(self):
@@ -1428,7 +1508,7 @@ def _make_resolution(rows, source, source_url, retrieved_at=None, ranks=True):
 
 
 def taxo_resolve(taxa, ambiguity="warn", verbose=False, progress=True, within=None,
-                 source="taxonomicon"):
+                 source="taxonomicon", clean=False, fuzzy=False, max_distance=2):
     """
     Resolve names or numeric Taxonomicon IDs into an auditable table.
 
@@ -1447,14 +1527,58 @@ def taxo_resolve(taxa, ambiguity="warn", verbose=False, progress=True, within=No
         and case-insensitive. Names without a candidate inside the clade are
         reported as ``"unresolved"``. Numeric IDs are not filtered. Clade
         names depend on the source (e.g. ``"Animalia"`` in The Taxonomicon,
-        ``"Metazoa"`` in the Open Tree and NCBI taxonomies).
+        GBIF, the Catalogue of Life, WoRMS, ITIS, iNaturalist, and the
+        Paleobiology Database, ``"Metazoa"`` in the Open
+        Tree and NCBI taxonomies).
     source : str
         The taxonomic source: ``"taxonomicon"`` (default), ``"ott"`` (Open
-        Tree Taxonomy), or ``"ncbi"`` (NCBI Taxonomy); see taxo_sources().
+        Tree Taxonomy), ``"ncbi"`` (NCBI Taxonomy), ``"gbif"`` (GBIF
+        Backbone Taxonomy), ``"col"`` (Catalogue of Life), ``"worms"``
+        (World Register of Marine Species), ``"itis"`` (Integrated Taxonomic
+        Information System), ``"inat"`` (iNaturalist), ``"pbdb"`` (the
+        Paleobiology Database), ``"gtdb"`` (the Genome Taxonomy
+        Database), ``"irmng"`` (the Interim Register of Marine and
+        Nonmarine Genera), ``"bold"`` (the Barcode of Life Data System), or
+        ``"wikidata"``; see taxo_sources().
         Identifiers of the other sources carry a prefix (``"ott:770309"``,
-        ``"ncbi:9606"``), which may be omitted in the input when ``source``
-        is set. The resolution records the source (``.source``, with the
-        version of the Open Tree Taxonomy) and its URL (``.source_url``).
+        ``"ncbi:9606"``, ``"gbif:2436435"``, ``"col:636X2"``,
+        ``"worms:137094"``, ``"itis:180092"``, ``"inat:43584"``,
+        ``"pbdb:38613"``, ``"gtdb:g__Escherichia"``, ``"irmng:1206683"``,
+        ``"bold:4523"``, ``"wikidata:Q35255"``), which may be omitted
+        in the input when ``source`` is set, except for the alphanumeric
+        identifiers of the Catalogue of Life, GTDB, and Wikidata, which
+        always need ``"col:"``, ``"gtdb:"`` or ``"wikidata:"`` (otherwise
+        the input is a name). The resolution records the source (``.source``, with the
+        version of the Open Tree Taxonomy, the GBIF backbone, or the
+        Catalogue of Life release, or the date of an offline NCBI taxdump)
+        and its URL (``.source_url``). With ``source="ncbi"`` and a taxdump
+        configured (``taxodist.sources.NCBI_TAXDUMP`` or the environment
+        variable ``TAXODIST_NCBI_TAXDUMP``), names and identifiers are
+        resolved offline; see taxo_sources().
+    clean : bool
+        If True, names are reduced with ``taxo_clean_names()`` (authorship,
+        ``cf.``, ``sp.``, rank markers, underscores, capitalisation...)
+        before they are searched. Identifiers are not touched, and a name
+        that cannot be cleaned is searched as written. The result keeps the
+        original input, and its ``.cleaning`` attribute holds the table of
+        changes (None when ``clean=False``).
+    fuzzy : bool
+        If True, names that the source does not know are matched
+        approximately, so that misspelled names (``"Homo sapiem"``) are
+        resolved. Available for every source but ``"taxonomicon"``: ``"ott"``,
+        ``"gbif"``, ``"worms"`` and ``"irmng"`` use their own services, the
+        others have the GBIF Backbone propose the corrected name, which the
+        source then looks up exactly; the offline NCBI taxdump compares the
+        scientific names of all taxa itself. The names matched this way are listed in
+        the ``.fuzzy`` attribute of the result (a data frame with columns
+        ``input``, ``matched`` and ``distance``; empty when no name was
+        matched, None when ``fuzzy=False``); every other name is matched
+        exactly, as without ``fuzzy``.
+    max_distance : float
+        Largest edit distance (insertions, deletions and substitutions,
+        ignoring case) between a name and its approximate match for the match
+        to be accepted; the services also answer with higher taxa or
+        unrelated names, which this keeps out. Default 2.
 
     Returns
     -------
@@ -1473,17 +1597,37 @@ def taxo_resolve(taxa, ambiguity="warn", verbose=False, progress=True, within=No
     nominotypical subgenus Mus (Mus) inside the genus Mus, is not counted as a
     homonym.
     """
-    from .sources import _match_source, _resolve_external, _source_metadata
+    from .sources import (
+        _FUZZY_SOURCES, _match_source, _resolve_external, _source_metadata,
+    )
 
     if ambiguity not in {"warn", "first", "error"}:
         raise ValueError("ambiguity must be 'warn', 'first', or 'error'")
     source = _match_source(source)
+    if not isinstance(clean, (bool, np.bool_)):
+        raise ValueError("clean must be True or False")
+    if not isinstance(fuzzy, (bool, np.bool_)):
+        raise ValueError("fuzzy must be TRUE or FALSE")
+    if (isinstance(max_distance, (bool, np.bool_))
+            or not isinstance(max_distance, (int, float, np.integer, np.floating))
+            or np.isnan(max_distance) or max_distance < 0):
+        raise ValueError("max_distance must be one non-negative number")
+    if fuzzy and source not in _FUZZY_SOURCES:
+        raise ValueError(
+            f"Fuzzy matching is not available for the source {source!r}. "
+            f"Use one of {list(_FUZZY_SOURCES)}."
+        )
     if isinstance(taxa, (str, bytes, Mapping)) or not isinstance(taxa, Iterable):
         raise TypeError("taxa must be a sequence of strings")
     taxa = list(taxa)
-    if any(not isinstance(taxon, str) for taxon in taxa):
+    def _missing(taxon):
+        return taxon is None or taxon is pd.NA or (
+            isinstance(taxon, float) and taxon != taxon
+        )
+
+    if any(not isinstance(taxon, str) and not _missing(taxon) for taxon in taxa):
         raise TypeError("taxa must be a sequence of strings")
-    if any(not taxon.strip() for taxon in taxa):
+    if any(_missing(taxon) or not taxon.strip() for taxon in taxa):
         raise ValueError("taxa cannot contain missing or empty values")
     if within is not None and (not isinstance(within, str) or not within.strip()):
         raise ValueError("within must be None or one non-empty clade name")
@@ -1517,7 +1661,7 @@ def taxo_resolve(taxa, ambiguity="warn", verbose=False, progress=True, within=No
                 "n_candidates": 1,
                 "lineage_depth": len(lineage),
                 "lineage": list(lineage),
-                "candidates": pd.DataFrame([{"id": taxon, "name": name}]),
+                "candidates": _single_candidate(taxon, name),
                 "ranks": _cached_ranks(taxon, lineage),
             }
 
@@ -1607,18 +1751,40 @@ def taxo_resolve(taxa, ambiguity="warn", verbose=False, progress=True, within=No
             "ranks": selected_ranks,
         }
 
-    keys = [_normalize_taxon(taxon) for taxon in taxa]
+    query = list(taxa)
+    cleaning = None
+    if clean:
+        from .clean import taxo_clean_names
+
+        cleaning = taxo_clean_names(taxa)
+        for i, (taxon, name) in enumerate(zip(taxa, cleaning["name"])):
+            # GTDB placeholders ("Escherichia coli_E") are part of the name.
+            if source == "gtdb" and re.search(r"_[A-Z](\s|\Z)", taxon):
+                kept = taxon.strip()
+                cleaning.loc[i, ["name", "changed", "note"]] = [
+                    kept, kept != taxon, "GTDB placeholder kept"
+                ]
+                name = kept
+            # Identifiers ("9606", "ncbi:9606") are not names, and a name
+            # that cannot be cleaned is searched as written.
+            is_identifier = re.fullmatch(
+                r"([0-9]+|[A-Za-z]+:.+)", taxon.strip(), flags=re.DOTALL
+            )
+            if not is_identifier and isinstance(name, str):
+                query[i] = name
+    keys = [_normalize_taxon(taxon) for taxon in query]
     unique_keys = list(dict.fromkeys(keys))
     resolved_unique = {}
+    fuzzy_matches = {}
     if source == "taxonomicon":
         for index, key in enumerate(unique_keys, start=1):
             resolved_unique[key] = resolve_one(key)
             if progress:
-                print(f"Resolving taxa [{index}/{len(unique_keys)}]: {key}")
+                _message(f"Resolving taxa [{index}/{len(unique_keys)}]: {key}")
     else:
-        records = _resolve_external(
+        records, fuzzy_matches = _resolve_external(
             unique_keys, source, within_clade, verbose=verbose,
-            progress=progress, failed=failed,
+            progress=progress, failed=failed, fuzzy=fuzzy, max_distance=max_distance,
         )
         resolved_unique = dict(zip(unique_keys, records))
 
@@ -1633,21 +1799,35 @@ def taxo_resolve(taxa, ambiguity="warn", verbose=False, progress=True, within=No
         source=metadata["name"],
         source_url=metadata["url"],
     )
-    ambiguous = result.loc[result["status"] == "ambiguous"]
+    if cleaning is not None:
+        result.cleaning = cleaning
+    if fuzzy:
+        hits = [(taxon, fuzzy_matches[key]) for taxon, key in zip(taxa, keys)
+                if key in fuzzy_matches]
+        result.fuzzy = pd.DataFrame({
+            "input": pd.Series([taxon for taxon, _ in hits], dtype="object"),
+            "matched": pd.Series([match[0] for _, match in hits], dtype="object"),
+            "distance": pd.Series([float(match[1]) for _, match in hits], dtype="float64"),
+        })
+    ambiguous =result.loc[result["status"] == "ambiguous"]
     if not ambiguous.empty:
         details = ", ".join(
             f"{row.input} ({row.n_candidates} candidates)"
             for row in ambiguous.itertuples()
         )
-        message = (
-            "Ambiguous taxon names were resolved using the first candidate: "
-            f"{details}. Inspect taxo_search(), use `within`, or pass numeric "
-            "IDs explicitly."
-        )
+        # Wording as in R: the error and the warning differ in the verdict.
         if ambiguity == "error":
-            raise ValueError(message)
+            raise ValueError(
+                f"Ambiguous taxon names were found: {details}. Inspect "
+                "taxo_search() and pass numeric IDs to resolve them explicitly."
+            )
         if ambiguity == "warn":
-            warnings.warn(message, UserWarning, stacklevel=2)
+            warnings.warn(
+                "Ambiguous taxon names were resolved using the first candidate: "
+                f"{details}. Inspect the candidates column, use `within`, or "
+                "pass numeric IDs explicitly.",
+                UserWarning, stacklevel=2,
+            )
     return result
 
 
@@ -1676,15 +1856,19 @@ def taxo_from_lineages(lineages, ids=None, source="user-supplied", ranks=None):
     labels = list(lineages)
     if any(not isinstance(label, str) or not label.strip() for label in labels):
         raise ValueError("lineages must have unique, non-empty names")
+    message = "Every lineage must be a non-empty sequence without missing or empty nodes"
     if any(
-        not isinstance(lineage, (list, tuple))
-        or not lineage
-        or any(not isinstance(node, str) or not node.strip() for node in lineage)
+        not isinstance(lineage, (list, tuple)) or not lineage
         for lineage in lineages.values()
     ):
-        raise ValueError(
-            "Every lineage must be a non-empty sequence without missing or empty nodes"
-        )
+        raise ValueError(message)
+    # Validated once over the distinct nodes (lineages share most of them).
+    try:
+        distinct_nodes = set(itertools.chain.from_iterable(lineages.values()))
+    except TypeError:  # unhashable nodes
+        raise ValueError(message) from None
+    if any(not isinstance(node, str) or not node.strip() for node in distinct_nodes):
+        raise ValueError(message)
     if not isinstance(source, str) or not source.strip():
         raise ValueError("source must be one non-empty string")
 
@@ -1752,9 +1936,7 @@ def taxo_from_lineages(lineages, ids=None, source="user-supplied", ranks=None):
                 "n_candidates": 1,
                 "lineage_depth": len(lineage),
                 "lineage": lineage,
-                "candidates": pd.DataFrame(
-                    [{"id": identifier, "name": resolved_name}]
-                ),
+                "candidates": _single_candidate(identifier, resolved_name),
                 "ranks": node_ranks,
             }
         )

@@ -1,5 +1,6 @@
 import pandas as pd
 from .fetch import get_lineage
+from .fetch import _message
 from .distance import _compute_distance, _as_taxon_list, _is_distance_frame
 from .distance import distance_matrix
 import numpy as np
@@ -55,7 +56,7 @@ def compare_lineages(taxon_a, taxon_b, verbose=False):
     lin_b = get_lineage(taxon_b, verbose=verbose)
 
     if lin_a is None or lin_b is None:
-        print("Error: Could not retrieve one or both lineages")
+        _message("Error: Could not retrieve one or both lineages")
         return None
 
     result = _compute_distance(lin_a, lin_b, taxon_a, taxon_b)
@@ -264,10 +265,10 @@ def taxo_path(taxon_a, taxon_b, verbose=False):
     lin_b = get_lineage(taxon_b, verbose=verbose)
 
     if lin_a is None:
-        print(f"Error: Could not retrieve lineage for {taxon_a}")
+        _message(f"Error: Could not retrieve lineage for {taxon_a}")
         return None
     if lin_b is None:
-        print(f"Error: Could not retrieve lineage for {taxon_b}")
+        _message(f"Error: Could not retrieve lineage for {taxon_b}")
         return None
 
     result = _compute_distance(lin_a, lin_b, taxon_a, taxon_b)

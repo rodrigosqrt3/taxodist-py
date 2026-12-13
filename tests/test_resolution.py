@@ -80,7 +80,7 @@ def test_http_get_does_not_retry_client_errors():
 
 
 def test_parse_search_rows_skips_duplicates_and_invalid_rows():
-    soup = fetch.BeautifulSoup(
+    soup = fetch._parse_html(
         """
         <table>
           <tr><td>Alpha</td><td><a class="Valid" href="TaxonTree.aspx?id=1">t</a></td></tr>
@@ -88,9 +88,7 @@ def test_parse_search_rows_skips_duplicates_and_invalid_rows():
           <tr><td>Invalid</td><td><a class="Invalid" href="TaxonTree.aspx?id=2">t</a></td></tr>
           <tr><td>Planet</td><td> <a class="Valid" href="TaxonTree.aspx?id=3">t</a></td></tr>
         </table>
-        """,
-        "lxml",
-    )
+        """)
     # As in R, the row text is concatenated without separators.
     assert fetch._parse_search_rows(soup) == [{"id": "1", "name": "Alphat"}]
 
@@ -176,7 +174,7 @@ def test_lookup_reports_network_and_parse_failures():
             assert fetch._lookup_taxonomicon_id("Alpha") == (None, "retrieval_error")
 
     with patch.object(fetch._http_session, "get", return_value=html_response("x")), \
-            patch("taxodist.fetch.BeautifulSoup", side_effect=ValueError("bad")):
+            patch("taxodist.fetch._parse_html", side_effect=ValueError("bad")):
         with pytest.warns(UserWarning, match="Could not parse"):
             assert fetch._lookup_taxonomicon_id("Alpha") == (None, "retrieval_error")
 
@@ -189,7 +187,7 @@ def test_lookup_separates_absent_names_from_failed_candidates(capsys):
             assert fetch._lookup_taxonomicon_id("Alpha", verbose=True) == (None, "not_found")
         with patch("taxodist.fetch.get_lineage_by_id", return_value=["Biota", "Alpha"]):
             assert fetch._lookup_taxonomicon_id("  Alpha ") == ("101", "found")
-    assert "not found" in capsys.readouterr().out
+    assert "not found" in capsys.readouterr().err
     assert fetch._taxodist_cache["id_Alpha"] == "101"
     assert fetch._lookup_taxonomicon_id("Alpha") == ("101", "found")
 

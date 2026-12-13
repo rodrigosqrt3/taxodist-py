@@ -2,10 +2,15 @@
 taxodist: Taxonomic Hierarchy Distances and Lineage Analysis
 
 taxodist computes distances between taxonomic hierarchy nodes from ordered
-lineages retrieved from one of three taxonomic sources: The Taxonomicon
-(taxonomy.nl, the default), the Open Tree of Life reference taxonomy, and
-the NCBI Taxonomy. The source is chosen with ``taxo_resolve(source=...)``
-(``"taxonomicon"``, ``"ott"``, or ``"ncbi"``); name-based functions such as
+lineages retrieved from one of 13 taxonomic sources: The Taxonomicon
+(taxonomy.nl, the default), the Open Tree of Life reference taxonomy, the
+NCBI Taxonomy, the GBIF Backbone Taxonomy, the Catalogue of Life, the
+World Register of Marine Species, ITIS, iNaturalist, the Paleobiology
+Database, the Genome Taxonomy Database, IRMNG, BOLD, and Wikidata. The
+source is chosen with ``taxo_resolve(source=...)`` (``"taxonomicon"``,
+``"ott"``, ``"ncbi"``, ``"gbif"``, ``"col"``, ``"worms"``, ``"itis"``,
+``"inat"``, ``"pbdb"``, ``"gtdb"``, ``"irmng"``, ``"bold"``, or
+``"wikidata"``); name-based functions such as
 get_lineage() and taxo_distance() query The Taxonomicon, and resolutions
 from any source can be passed to the matrix, tree, bundle, and community
 functions. Curated lineages can be used offline with taxo_from_lineages().
@@ -30,6 +35,8 @@ Core functions
 - clear_cache() — clear the session lineage cache
 - cache_info() — inspect the session lineage cache
 - load_taxobase() — load the built-in reference dataset
+- taxo_clean_names() — clean names (authorship, qualifiers, case) before
+  resolving them
 - taxo_resolve() — resolve names into an auditable batch table
 - taxo_from_lineages() — create an offline resolution from curated lineages
 - taxo_bundle() — combine resolution, distances, metric, and provenance
@@ -41,7 +48,11 @@ Core functions
   samples (Clarke, Somerfield and Chapman 2006)
 - taxo_ses() — standardized effect sizes of MPD and MNTD (NRI and NTI)
 - taxo_sources() — the supported taxonomic sources (The Taxonomicon, the Open
-  Tree Taxonomy, and the NCBI Taxonomy; ``taxo_resolve(source=...)``)
+  Tree Taxonomy, the NCBI Taxonomy, GBIF, the Catalogue of Life, WoRMS, ITIS,
+  iNaturalist, the Paleobiology Database, GTDB, IRMNG, BOLD, and Wikidata;
+  ``taxo_resolve(source=...)``)
+- taxo_checklists() — search the checklists of ChecklistBank, whose key can be
+  set in ``taxodist.sources.COL_DATASET`` to resolve names in them
 - compare_sources() — compare distances across taxonomic sources
 - taxo_search() — list the Taxonomicon entries matching a name
 - taxo_path(), taxo_cluster(), taxo_ordinate(), taxo_heatmap() — paths,
@@ -76,7 +87,17 @@ Data sources
 ------------
 Lineages come from The Taxonomicon (the default), the Open Tree Taxonomy
 (``source="ott"``; identifiers ``"ott:<id>"``), or the NCBI Taxonomy
-(``source="ncbi"``; identifiers ``"ncbi:<id>"``). NCBI requests are spaced
+(``source="ncbi"``; identifiers ``"ncbi:<id>"``), the GBIF Backbone
+(``source="gbif"``; ``"gbif:<id>"``), the Catalogue of Life
+(``source="col"``; alphanumeric ``"col:<id>"``, release pinned with
+``taxodist.sources.COL_DATASET``), WoRMS (``source="worms"``;
+``"worms:<id>"``), ITIS (``source="itis"``; ``"itis:<tsn>"``), iNaturalist
+(``source="inat"``; ``"inat:<id>"``, requests spaced by one second), or the
+Paleobiology Database (``source="pbdb"``; ``"pbdb:<id>"``), or the Genome
+Taxonomy Database (``source="gtdb"``; ``"gtdb:g__<name>"``), IRMNG
+(``source="irmng"``; ``"irmng:<id>"``), BOLD (``source="bold"``;
+``"bold:<id>"``), or Wikidata (``source="wikidata"``; ``"wikidata:Q<n>"``,
+requests spaced by one second). NCBI requests are spaced
 by at least 0.4 s (0.12 s with an API key set in the ``NCBI_API_KEY``
 environment variable or ``taxodist.sources.NCBI_API_KEY``). Please cite the
 source of the classification used, as well as taxodist, in published work;
@@ -94,6 +115,35 @@ e12581. https://doi.org/10.3897/BDJ.5.e12581
 Schoch, C.L. et al. (2020). NCBI Taxonomy: a comprehensive update on
 curation, resources and tools. Database 2020: baaa062.
 https://doi.org/10.1093/database/baaa062
+
+GBIF Secretariat (2023). GBIF Backbone Taxonomy. Checklist dataset.
+https://doi.org/10.15468/39omei
+
+Banki, O. et al. Catalogue of Life. Catalogue of Life Foundation, Amsterdam,
+Netherlands. https://www.catalogueoflife.org
+
+WoRMS Editorial Board. World Register of Marine Species.
+https://www.marinespecies.org, https://doi.org/10.14284/170
+
+Integrated Taxonomic Information System (ITIS). https://www.itis.gov,
+https://doi.org/10.5066/F7KH0KBK
+
+iNaturalist. Taxonomy. https://www.inaturalist.org/taxa
+
+The Paleobiology Database. https://paleobiodb.org
+
+Parks, D.H. et al. (2022). GTDB: an ongoing census of bacterial and archaeal
+diversity through a phylogenetically consistent, rank normalized and complete
+genome-based taxonomy. Nucleic Acids Research 50: D785-D794.
+https://doi.org/10.1093/nar/gkab776
+
+Rees, T. (ed.) Interim Register of Marine and Nonmarine Genera (IRMNG).
+https://www.irmng.org, https://doi.org/10.14284/350
+
+Ratnasingham, S. & Hebert, P.D.N. (2007). BOLD: The Barcode of Life Data
+System. Molecular Ecology Notes 7: 355-364.
+
+Wikidata contributors. Wikidata. https://www.wikidata.org
 """
 
 from ._version import __version__
@@ -120,7 +170,7 @@ from .distinctness import (
 
 from .community import taxo_dissimilarity, taxo_ses, print_taxodist_ses
 
-from .sources import TaxodistSourceComparison, taxo_sources, compare_sources
+from .sources import TaxodistSourceComparison, taxo_sources, taxo_checklists, compare_sources
 
 from .tree import TaxodistTree, taxo_tree
 
@@ -132,6 +182,8 @@ from .utils import (
 )
 
 from .data import load_taxobase
+
+from .clean import taxo_clean_names
 
 from .bundle import (
     TaxodistBundle,
@@ -149,7 +201,7 @@ __all__ = [
     "clear_cache", "save_cache", "load_cache", "cache_info",
     "get_taxonomicon_id", "get_lineage_by_id", "get_lineage", "lineage_ranks",
     "taxo_search", "TaxodistResolution", "taxo_resolve", "taxo_from_lineages",
-    "taxonomicon_available",
+    "taxonomicon_available", "taxo_clean_names",
     # distances
     "METRICS",
     "taxo_distance", "mrca", "distance_matrix", "cross_distances",
@@ -160,7 +212,7 @@ __all__ = [
     "print_taxodist_distinctness",
     "taxo_dissimilarity", "taxo_ses", "print_taxodist_ses",
     # taxonomic sources
-    "TaxodistSourceComparison", "taxo_sources", "compare_sources",
+    "TaxodistSourceComparison", "taxo_sources", "taxo_checklists", "compare_sources",
     # trees
     "TaxodistTree", "taxo_tree",
     # lineage utilities and plots

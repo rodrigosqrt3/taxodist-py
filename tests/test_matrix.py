@@ -95,7 +95,7 @@ def test_cross_distances_with_names_bundles_and_missing_taxa(capsys):
         result = taxodist.cross_distances(["Alpha", "Gone"], ["Beta", "Alpha"], progress=True)
     assert list(result.loc["Alpha"]) == [0.5, 0.0]
     assert result.loc["Gone"].isna().all()
-    assert "Fetching" in capsys.readouterr().out
+    assert "Fetching" in capsys.readouterr().err
 
     bundle = taxodist.taxo_bundle(
         taxodist.taxo_from_lineages({"A": ["Biota", "A"], "B": ["Biota", "B"]}),

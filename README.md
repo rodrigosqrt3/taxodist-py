@@ -5,11 +5,7 @@
 **Taxonomic hierarchy distances derived from lineage classifications.**
 
 `taxodist` retrieves ordered taxonomic lineages and computes distances from
-the depth of the most recent common ancestor. Lineages come from one of three
-taxonomic sources: [The Taxonomicon](http://taxonomicon.taxonomy.nl) (the
-default), the [Open Tree Taxonomy](https://tree.opentreeoflife.org/about/taxonomy-version),
-and the [NCBI Taxonomy](https://www.ncbi.nlm.nih.gov/taxonomy), or from
-lineages you supply yourself. Besides pairwise distances and matrices, the
+the depth of the most recent common ancestor. Lineages come from [The Taxonomicon](http://taxonomicon.taxonomy.nl) (the default), the [Open Tree Taxonomy](https://tree.opentreeoflife.org/about/taxonomy-version), the [NCBI Taxonomy](https://www.ncbi.nlm.nih.gov/taxonomy) (also offline), the [GBIF Backbone](https://www.gbif.org/dataset/d7dddbf4-2cf0-4f39-9b2a-bb099caae36c), the [Catalogue of Life](https://www.catalogueoflife.org) and the other checklists of ChecklistBank, [WoRMS](https://www.marinespecies.org), and several more taxonomic sources (see `taxo_sources()`), or from lineages you supply yourself. Besides pairwise distances and matrices, the
 package provides classification trees, clustering and ordination, Clarke and
 Warwick's taxonomic distinctness, taxonomic dissimilarities between samples,
 and standardized effect sizes of community relatedness.
@@ -28,6 +24,15 @@ pip install taxodist
 ```bash
 pip install git+https://github.com/rodrigosqrt3/taxodist-py.git
 ```
+
+The pairwise distance kernel has an optional C accelerator
+(`taxodist/_pairwise.c`, about five times faster for thousands of taxa). It is
+compiled automatically when a C compiler is available during installation
+(from a source distribution or a git checkout); otherwise taxodist uses the
+equivalent NumPy implementation without any message, and gives identical
+results. Set `TAXODIST_NO_EXTENSION=1` to force the NumPy implementation.
+Prebuilt wheels contain the accelerator only if they were built for your
+platform.
 
 The plotting helpers (`taxo_heatmap()`, `plot_taxodist_cluster()`,
 `plot_taxodist_ord()`) need matplotlib and seaborn, which are installed with
@@ -82,14 +87,74 @@ load_cache()
 | `"taxonomicon"` (default) | The Taxonomicon | numeric (`"50841"`) | `"Biota"` |
 | `"ott"` | Open Tree of Life reference taxonomy | `"ott:770309"` | `"life"` |
 | `"ncbi"` | NCBI Taxonomy | `"ncbi:9606"` | `"cellular organisms"` |
+| `"gbif"` | GBIF Backbone Taxonomy | `"gbif:2436435"` | `"Biota"` (synthetic) |
+| `"col"` | Catalogue of Life (ChecklistBank) | `"col:636X2"` | `"Biota"` (synthetic) |
+| `"worms"` | World Register of Marine Species | `"worms:137094"` | `"Biota"` |
+| `"itis"` | Integrated Taxonomic Information System | `"itis:180092"` | `"Biota"` (synthetic) |
+| `"inat"` | iNaturalist taxonomy | `"inat:43584"` | `"Biota"` (synthetic) |
+| `"pbdb"` | The Paleobiology Database (fossils; includes unranked clades) | `"pbdb:38613"` | `"Biota"` (synthetic; replaces PBDB's `"Life"`) |
+| `"gtdb"` | Genome Taxonomy Database (bacteria and archaea) | `"gtdb:g__Escherichia"` | `"Biota"` (synthetic) |
+| `"irmng"` | Interim Register of Marine and Nonmarine Genera (living and fossil genera) | `"irmng:1206683"` | `"Biota"` |
+| `"bold"` | Barcode of Life Data System (v4 taxonomy API; division below the root) | `"bold:4523"` | `"Biota"` (synthetic) |
+| `"wikidata"` | Wikidata (taxon items; includes unranked clades) | `"wikidata:Q35255"` | `"Biota"` (synthetic unless the top item is `"Biota"`) |
 
 The resolution records its source (`resolved.source`, with the version of the
-Open Tree Taxonomy, and `resolved.source_url`), and works with every function
+Open Tree Taxonomy, the GBIF backbone, or the Catalogue of Life release, and `resolved.source_url`), and works with every function
 that accepts one: `distance_matrix()`, `cross_distances()`, `taxo_tree()`,
 `taxo_bundle()`, and, through the matrix, the distinctness and community
 functions. When `source` is set, the prefix may be omitted from identifiers in
 the input. Clade names differ between sources: animals are `"Animalia"` in The
-Taxonomicon and `"Metazoa"` in the other two, which matters for `within`.
+Taxonomicon, GBIF, the Catalogue of Life, WoRMS, ITIS, iNaturalist, and PBDB,
+but `"Metazoa"` in the
+Open Tree and NCBI taxonomies, which matters for `within`. Synonyms resolve to
+their accepted taxon in GBIF, the Catalogue of Life, WoRMS, ITIS, and PBDB;
+inactive iNaturalist taxa resolve to their replacements (and are dropped
+when they have none). ITIS matches whole scientific names only. iNaturalist
+asks for light use, so its requests are spaced by at least one second. The
+numeric identifiers of GBIF, WoRMS, ITIS, iNaturalist, and PBDB may omit the prefix when `source` is set, but
+Catalogue of Life identifiers are alphanumeric and always need `"col:"`, and
+GTDB identifiers (rank-prefixed names such as `"gtdb:g__Escherichia"`) always
+need `"gtdb:"` (otherwise the input is a name). GTDB's own search is by
+substring and incomplete, so names are looked up directly as a genus, family,
+order, class, phylum, or domain (names with a space, as a species), with the
+first letter in upper case; eukaryotes are not in GTDB. IRMNG (the same Aphia
+platform as WoRMS) resolves synonyms to their accepted taxon and numeric
+identifiers may omit `"irmng:"`; BOLD classifies from the phylum down, so the
+division (`"Animalia"`, `"Plantae"`, ...) is added below the root without a
+rank (`"bold:"` is optional on its numeric identifiers; the v4 service is being
+replaced by a new BOLD portal and may be withdrawn). Wikidata is read with
+SPARQL queries spaced by at least one second; names match the scientific name
+(P225) of items with a parent taxon (P171), the lowest item number is followed
+where there are several parents, and its identifiers (`"wikidata:Q35255"`)
+always need the prefix. All three treat answers of an unexpected shape as failed
+requests (`"retrieval_error"`). The Catalogue of Life release defaults to
+the latest one (`"3LR"`); pin one with `taxodist.sources.COL_DATASET = "317052"`
+(or the `TAXODIST_COL_DATASET` environment variable). Other ChecklistBank
+datasets (see `taxo_checklists()`) work too, and some have short names that
+can be used instead of the key, case-insensitively: `"wfo"` (World Flora Online
+Plant List), `"fungorum"` (Species Fungorum Plus), `"lpsn"` (prokaryotes),
+`"unite"` (DNA-based fungal species, CC BY), `"algaebase"` (2021 release,
+CC BY-NC), `"ioc"` (IOC World Bird List), `"clements"` (eBird/Clements),
+`"mdd"` (mammals), `"reptiles"`, `"fishbase"`, `"eschmeyer"` (Catalog of
+Fishes), `"ictv"` (virus species), `"osf"` (Orthoptera Species File), `"nemys"` (nematodes) and "spiders" (World Spider Catalog), "ants" (AntCat), "odonata", "collembola", "forams", "ostracoda", "plecoptera" and "mollusca" (MolluscaBase).
+
+### Offline NCBI Taxonomy
+
+`source="ncbi"` can be answered without network from an NCBI taxdump
+(<https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/>): set the `TAXODIST_NCBI_TAXDUMP`
+environment variable, or `taxodist.sources.NCBI_TAXDUMP`, to the directory
+with `nodes.dmp` and `names.dmp` (and optionally `merged.dmp`), or to
+`taxdump.tar.gz`/`taxdump.zip`. The lineages are identical to the online
+ones, there is no rate limit, and the source name records the date of the dump
+(`"NCBI Taxonomy (taxdump 2026-12-01)"`). The complete dump (3 million taxa)
+is read once per session in about 15 seconds; names are then looked up by
+binary search.
+
+```python
+import taxodist.sources
+taxodist.sources.NCBI_TAXDUMP = "/data/taxdump"        # or taxdump.tar.gz
+taxodist.taxo_resolve(["Homo sapiens", "Quercus"], source="ncbi")
+```
 
 ```python
 from taxodist import taxo_resolve, taxo_sources, compare_sources
@@ -109,6 +174,21 @@ lineage depth of every taxon in each and the agreement between the distance
 matrices (Spearman correlation and a Mantel permutation test). Distances are
 comparable within one source, not across sources.
 
+Misspelled names can be matched approximately in every source but The
+Taxonomicon: `ott`, `gbif`, `worms` and `irmng` through their own services,
+the others by having the GBIF Backbone propose the corrected name, which the
+source then looks up exactly (the offline NCBI taxdump compares the
+scientific names of all taxa itself). The matches are listed in `.fuzzy`:
+
+```python
+res = taxo_resolve(["Homo sapiem", "Delphinus delfis"], source="gbif",
+                   fuzzy=True, max_distance=2)   # max_distance: edits allowed
+res.fuzzy      # input, matched, distance
+```
+
+`taxo_checklists("fungorum")` lists the other checklists served by
+ChecklistBank (the key of one is set in `taxodist.sources.COL_DATASET` to
+resolve names in it with `source="col"`).
 Requests to each source are spaced independently: at least
 `taxodist.fetch.MIN_INTERVAL` seconds (default 0.25) for The Taxonomicon and
 the Open Tree of Life, and at least 0.4 s for NCBI, which allows three
@@ -326,6 +406,11 @@ The package also provides:
 - `is_member()` and `filter_clade()`;
 - `check_coverage()` (`True`, `False`, or `pd.NA` when the server is
   unreachable) and `taxo_search()`;
+- `taxo_clean_names()` cleans names offline before they are resolved (drops
+  authorship, years, `sp.`, `cf.`, hybrid signs and Markdown `*`, and fixes
+  underscores and case; abbreviated genera such as `H. sapiens` give `None`; `level="species"`, `"genus"`, or `"infraspecific"`) and reports what
+  it changed in a data frame with `input`, `name`, `rank`, `changed`, and
+  `note`;
 - `taxo_cluster()` (identical to R's `hclust()` for all eight linkage
   methods), `taxo_ordinate()`, and `taxo_heatmap()`;
 - `cache_info()`, `save_cache()`, and `load_cache()`.
@@ -388,6 +473,42 @@ resolution and bundle records its source):
   Schoch, C.L. et al. (2020). NCBI Taxonomy: a comprehensive update on
   curation, resources and tools. *Database* 2020: baaa062.
   https://doi.org/10.1093/database/baaa062
+- **GBIF Backbone Taxonomy** (`source="gbif"`), retrieved from the GBIF API
+  (CC BY 4.0): GBIF Secretariat (2023). GBIF Backbone Taxonomy. Checklist
+  dataset. https://doi.org/10.15468/39omei
+- **Catalogue of Life** (`source="col"`), retrieved from the ChecklistBank API
+  (CC BY 4.0; cite the release DOI recorded in `resolved.source_url`):
+  Banki, O. et al. Catalogue of Life. Catalogue of Life Foundation,
+  Amsterdam, Netherlands. https://www.catalogueoflife.org
+- **World Register of Marine Species** (`source="worms"`), retrieved from the
+  WoRMS REST API (CC BY 4.0): WoRMS Editorial Board. World Register of
+  Marine Species. https://www.marinespecies.org, https://doi.org/10.14284/170
+- **Integrated Taxonomic Information System** (`source="itis"`), retrieved
+  from the ITIS Solr service (public domain): Integrated Taxonomic
+  Information System (ITIS). https://www.itis.gov,
+  https://doi.org/10.5066/F7KH0KBK
+- **iNaturalist** (`source="inat"`), retrieved from the iNaturalist API (see
+  the iNaturalist Terms of Use; cite the date of retrieval, the taxonomy
+  changes continually): iNaturalist. Taxonomy. https://www.inaturalist.org/taxa
+- **The Paleobiology Database** (`source="pbdb"`), retrieved from the PBDB
+  data service (CC BY 4.0; cite the date of retrieval and the contributors of
+  the data used): The Paleobiology Database. https://paleobiodb.org
+- **Genome Taxonomy Database** (`source="gtdb"`), retrieved from the GTDB API
+  (CC BY-SA 4.0): Parks, D.H. et al. (2022). GTDB: an ongoing census of
+  bacterial and archaeal diversity through a phylogenetically consistent, rank
+  normalized and complete genome-based taxonomy. Nucleic Acids Research 50:
+  D785-D794. https://doi.org/10.1093/nar/gkab776
+- **Interim Register of Marine and Nonmarine Genera** (`source="irmng"`),
+  retrieved from the IRMNG REST API (CC BY 4.0): Rees, T. (ed.) Interim
+  Register of Marine and Nonmarine Genera (IRMNG). https://www.irmng.org,
+  https://doi.org/10.14284/350
+- **Barcode of Life Data System** (`source="bold"`), retrieved from the BOLD
+  v4 taxonomy API (see the BOLD data use policy; cite the date of retrieval):
+  Ratnasingham, S. & Hebert, P.D.N. (2007). BOLD: The Barcode of Life Data
+  System. Molecular Ecology Notes 7: 355-364.
+- **Wikidata** (`source="wikidata"`), retrieved from the Wikidata Query Service
+  (CC0; cite the date of retrieval, the data change continually): Wikidata
+  contributors. Wikidata. https://www.wikidata.org
 
 The NCBI E-utilities allow three requests per second without an API key and
 ten with one; `taxodist` stays within these limits (see
@@ -395,6 +516,18 @@ ten with one; `taxodist` stays within these limits (see
 `taxodist` itself, use the metadata in `CITATION.cff` (GitHub's "Cite this
 repository" button).
 
+## Running the tests
+
+`pytest` runs the offline tests (the services are answered from recorded
+fixtures). The live integration tests in `tests/test_live.py`, marked `live`,
+query the real services and are skipped unless the environment variable
+`TAXODIST_LIVE_TESTS` is set; restrict them to some sources with
+`TAXODIST_LIVE_SOURCES`:
+
+```bash
+TAXODIST_LIVE_TESTS=1 pytest tests/test_live.py
+TAXODIST_LIVE_TESTS=1 TAXODIST_LIVE_SOURCES=gbif,worms pytest -m live
+```
 ## Contributing
 
 Found a taxon with an unexpected lineage or a difference between the Python

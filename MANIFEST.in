@@ -1,0 +1,7 @@
+# The source distribution contains the complete test suite (with its
+# fixtures), the changelog, and the citation metadata. The fixtures are only
+# used by the tests; the wheel contains the package and its data files only.
+include NEWS.md CITATION.cff
+graft tests
+global-exclude __pycache__ *.py[cod]
+include taxodist/_pairwise.c

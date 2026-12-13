@@ -69,3 +69,52 @@ references:
     year: 2020
     doi: "10.1093/database/baaa062"
     notes: "NCBI Taxonomy (source=\"ncbi\")."
+  - type: database
+    title: "Integrated Taxonomic Information System (ITIS)"
+    publisher:
+      name: "Integrated Taxonomic Information System"
+    doi: "10.5066/F7KH0KBK"
+    url: "https://www.itis.gov"
+    notes: "ITIS (source=\"itis\")."
+  - type: database
+    title: "iNaturalist Taxonomy"
+    publisher:
+      name: "iNaturalist"
+    url: "https://www.inaturalist.org/taxa"
+    notes: "iNaturalist taxonomy (source=\"inat\"); cite the date of retrieval, the taxonomy changes continually."
+  - type: database
+    title: "The Paleobiology Database"
+    url: "https://paleobiodb.org"
+    notes: "Paleobiology Database (source=\"pbdb\"); cite the date of retrieval and the contributors of the data used."
+  - type: database
+    title: "Genome Taxonomy Database (GTDB)"
+    url: "https://gtdb.ecogenomic.org"
+    notes: "GTDB (source=\"gtdb\"); Parks, D.H. et al. (2022) Nucleic Acids Research 50: D785-D794."
+  - type: database
+    title: "Interim Register of Marine and Nonmarine Genera (IRMNG)"
+    authors:
+      - family-names: "Rees"
+        given-names: "Tony"
+    doi: "10.14284/350"
+    url: "https://www.irmng.org"
+    notes: "IRMNG (source=\"irmng\")."
+  - type: article
+    title: "BOLD: The Barcode of Life Data System"
+    authors:
+      - family-names: "Ratnasingham"
+        given-names: "Sujeevan"
+      - family-names: "Hebert"
+        given-names: "Paul D. N."
+    journal: "Molecular Ecology Notes"
+    volume: 7
+    start: "355"
+    end: "364"
+    year: 2007
+    url: "https://boldsystems.org"
+    notes: "BOLD (source=\"bold\"); cite the date of retrieval."
+  - type: database
+    title: "Wikidata"
+    publisher:
+      name: "Wikimedia Foundation"
+    url: "https://www.wikidata.org"
+    notes: "Wikidata (source=\"wikidata\"); CC0; cite the date of retrieval, the data change continually."

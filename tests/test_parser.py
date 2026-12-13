@@ -16,7 +16,6 @@ from unittest.mock import Mock, patch
 
 import pandas as pd
 import pytest
-from bs4 import BeautifulSoup
 
 import taxodist
 import taxodist.fetch as fetch
@@ -29,7 +28,7 @@ def read_fixture(name):
 
 
 def fixture_page(name):
-    return BeautifulSoup(read_fixture(name), "lxml")
+    return fetch._parse_html(read_fixture(name))
 
 
 def lineage_of(taxon_id):
@@ -100,10 +99,8 @@ def test_get_lineage_by_id_uses_the_structured_parser_and_caches_both_variants()
 
 
 def hierarchy_page(rows):
-    return BeautifulSoup(
-        f'<html><body><div id="ctl00_cphTabContent_divHierarchy">{rows}</div></body></html>',
-        "lxml",
-    )
+    return fetch._parse_html(
+        f'<html><body><div id="ctl00_cphTabContent_divHierarchy">{rows}</div></body></html>')
 
 
 def test_structured_parser_skips_comments_unnamed_and_unclassed_rows():
@@ -129,13 +126,36 @@ def test_structured_parser_without_named_rows_returns_none():
 
 
 def test_class_attribute_is_read_as_one_string_with_any_tree_builder():
-    html = '<a class="Valid Extra">x</a><a>y</a>'
-    listed = BeautifulSoup(html, "lxml").find_all("a")
-    plain = BeautifulSoup(html, "lxml", multi_valued_attributes=None).find_all("a")
-    assert fetch._class_attr(listed[0]) == "Valid Extra"
-    assert fetch._class_attr(plain[0]) == "Valid Extra"
-    assert fetch._class_attr(listed[1]) is None
-    assert fetch._class_attr(plain[1]) is None
+    html = '<a class="Valid Extra">x</a><a>y</a><a class=" Valid \n Extra ">z</a><a class="">w</a>'
+    links = list(fetch._parse_html(html).iter("a"))
+    assert fetch._class_attr(links[0]) == "Valid Extra"
+    assert fetch._class_attr(links[1]) is None
+    # Whitespace is normalised, as for multi-valued attributes.
+    assert fetch._class_attr(links[2]) == "Valid Extra"
+    assert fetch._class_attr(links[3]) == ""
+
+
+def test_html_pages_are_parsed_with_lxml_alone():
+    # An empty page is an empty document, as for any lenient HTML parser.
+    for empty in ("", "   ", "<!-- only a comment -->"):
+        root = fetch._parse_html(empty)
+        assert root.tag == "html" and len(root) == 0
+    root = fetch._parse_html(
+        "<p>a<!-- c -->b<script>s</script><style>t</style>c<rt>r</rt><i>d</i></p>"
+    )
+    # Comments, scripts, styles, and ruby annotations are not text.
+    assert fetch._text_of(root.xpath("//p")[0]) == "abcd"
+    page = fetch._parse_html(
+        '<div id="ctl00_cphTabContent_divHierarchy">'
+        '<a href="TaxonTree.aspx?id=1"><b>Biota</b></a><br>'
+        '\xa0<!-- the tail of a comment counts as text -->\xa0<i>x</i>'
+        '<a href="TaxonTree.aspx?id=2"><b>Kingdom</b></a><br>'
+        '\xa0\xa0\xa0<a href="TaxonTree.aspx?id=3"><b>Phylum</b></a>'
+        "</div>"
+    )
+    names, ranks, self_missing = fetch._parse_hierarchy(page)
+    assert names == ["Biota", "Kingdom", "Phylum"] and self_missing
+    assert fetch._parse_hierarchy(fetch._parse_html("<p>none</p>")) is None
 
 
 # -- Name-based truncation -----------------------------------------------------
@@ -191,11 +211,9 @@ def test_fallback_text_parser_extracts_names_regardless_of_author_format():
 
 
 def _text_page(subject, body):
-    return BeautifulSoup(
+    return fetch._parse_html(
         f'<html><body><div id="ctl00_divSubject"><b>{subject}</b></div>'
-        f'<div id="divPageContent">{body}</div></body></html>',
-        "lxml",
-    )
+        f'<div id="divPageContent">{body}</div></body></html>')
 
 
 def test_fallback_text_parser_strips_double_daggers_and_qualified_markers():
@@ -301,14 +319,12 @@ def test_search_rows_match_r(name):
 
 
 def test_search_rows_require_class_exactly_valid():
-    soup = BeautifulSoup(
+    soup = fetch._parse_html(
         "<table>"
         "<tr><td>A</td><td><a class='Valid Extra' href='TaxonTree.aspx?id=1'>x</a></td></tr>"
         "<tr><td>B</td><td><a class='Valid' href='TaxonTree.aspx?id=2'>x</a></td></tr>"
         "<tr><td>astronomy C</td><td><a class='Valid' href='TaxonTree.aspx?id=3'>x</a></td></tr>"
-        "</table>",
-        "lxml",
-    )
+        "</table>")
     # "astronomy" is not part of R's astronomical filter.
     assert fetch._parse_search_rows(soup) == [
         {"id": "2", "name": "Bx"}, {"id": "3", "name": "astronomy Cx"}

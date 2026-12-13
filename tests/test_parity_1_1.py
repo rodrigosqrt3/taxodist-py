@@ -7,7 +7,6 @@ from unittest.mock import patch
 
 import numpy as np
 import pytest
-from bs4 import BeautifulSoup
 
 import taxodist
 import taxodist.fetch as fetch
@@ -127,7 +126,7 @@ def test_text_fallback_strips_no_break_space_indentation_shared_fixture():
     for taxon_id, record in expected.items():
         html = (FIXTURES / f"tree_{taxon_id}.html").read_text(encoding="utf-8")
         html = html.replace("ctl00_cphTabContent_divHierarchy", "xxHier")
-        soup = BeautifulSoup(html, "lxml")
+        soup = fetch._parse_html(html)
         assert fetch._parse_hierarchy(soup) is None, taxon_id
         lineage, ranks = fetch._lineage_and_ranks_from_page(soup, taxon_id)
         assert lineage == record["lineage"], taxon_id
@@ -175,7 +174,7 @@ def test_user_agent_follows_the_shared_format():
     expected = f"taxodist/{taxodist.__version__} (Python; +https://taxodist.github.io)"
     assert fetch.USER_AGENT == expected
     assert fetch._http_session.headers["User-Agent"] == expected
-    assert expected == "taxodist/1.1.0 (Python; +https://taxodist.github.io)"
+    assert expected == "taxodist/1.2.0 (Python; +https://taxodist.github.io)"
 
 
 # -- taxo_bundle() source default ------------------------------------------------

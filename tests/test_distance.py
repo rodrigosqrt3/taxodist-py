@@ -124,7 +124,7 @@ def test_get_lineage_reuses_final_resolved_lineage_cache(capsys):
 
     assert first == second == ["Biota", "Animalia", "Alpha"]
     mocked_lineage.assert_called_once()
-    assert "Using cached resolved lineage for Alpha" in capsys.readouterr().out
+    assert "Using cached resolved lineage for Alpha" in capsys.readouterr().err
 
 def test_compute_distance_result_has_correct_s3_class():
     lin =["Biota", "Animalia", "Dinosauria", "Tyrannosaurus"]
@@ -1013,8 +1013,10 @@ def test_focal_distances_with_progress_true_runs_without_error(mock_get_lineage,
     mock_get_lineage.side_effect = lambda t, **kwargs: lins.get(t)
     focal_distances("Tyrannosaurus", ["Velociraptor"], progress=True)
     captured = capsys.readouterr()
-    assert "Computing focal distances" in captured.out
-    assert "Done." in captured.out
+    # Progress messages are diagnostics: stderr, like R's cli messages.
+    assert "Computing focal distances" in captured.err
+    assert "Done." in captured.err
+    assert captured.out == ""
 
 def test_print_focal_distances_runs_without_error(capsys):
     from taxodist.distance import focal_distances
@@ -1543,8 +1545,9 @@ def test_taxo_search_verbose_prints_on_network_failure(mock_get, capsys):
     clear_cache()
     mock_get.side_effect = requests.exceptions.RequestException("Network error")
     taxo_search("Bacteria", verbose=True)
-    captured = capsys.readouterr()  
-    assert "Could not reach Taxonomicon" in captured.out
+    captured = capsys.readouterr()
+    assert "Could not reach Taxonomicon" in captured.err
+    assert captured.out == ""
     
     mock_resp = Mock()
     mock_resp.status_code = 503
@@ -1552,7 +1555,7 @@ def test_taxo_search_verbose_prints_on_network_failure(mock_get, capsys):
     mock_get.return_value = mock_resp
     taxo_search("Bacteria", verbose=True)
     captured = capsys.readouterr()
-    assert "Could not reach Taxonomicon" in captured.out
+    assert "Could not reach Taxonomicon" in captured.err
 
 @patch("matplotlib.pyplot.show")
 def test_taxo_heatmap_with_nan_df(mock_show):
@@ -1674,7 +1677,7 @@ def test_load_taxobase_dimensions_are_correct():
 # ── Version 0.8.0 behavioral contract ────────────────────────────────────────
 
 def test_version_and_public_api_match_release_080():
-    assert taxodist.__version__ == "1.1.0"
+    assert taxodist.__version__ == "1.2.0"
     expected = {
         "cache_info", "check_coverage", "clear_cache", "closest_relative",
         "compare_lineages", "distance_matrix", "filter_clade",
@@ -2013,9 +2016,9 @@ def _offline_resolution():
 
 
 def test_public_version_and_v080_api():
-    assert taxodist.__version__ == "1.1.0"
+    assert taxodist.__version__ == "1.2.0"
     assert taxodist.fetch._http_session.headers["User-Agent"] == (
-        "taxodist/1.1.0 (Python; +https://taxodist.github.io)"
+        "taxodist/1.2.0 (Python; +https://taxodist.github.io)"
     )
     for name in (
         "TaxodistResolution",
@@ -2049,7 +2052,7 @@ def test_structured_search_distinguishes_failure_parse_absence_and_success():
 
     response.status_code = 200
     with patch("taxodist.fetch._http_session.get", return_value=response), patch(
-        "taxodist.fetch.BeautifulSoup", side_effect=ValueError("bad html")
+        "taxodist.fetch._parse_html", side_effect=ValueError("bad html")
     ):
         assert _taxo_search_details("Alpha", verbose=True)["status"] == "retrieval_error"
 
@@ -2077,7 +2080,7 @@ def test_structured_search_distinguishes_failure_parse_absence_and_success():
 def test_public_fetchers_fail_cleanly_on_parser_errors():
     response = type("Response", (), {"status_code": 200, "text": "bad"})()
     with patch("taxodist.fetch._http_session.get", return_value=response), patch(
-        "taxodist.fetch.BeautifulSoup", side_effect=ValueError("bad html")
+        "taxodist.fetch._parse_html", side_effect=ValueError("bad html")
     ):
         with pytest.warns(UserWarning, match="Could not parse"):
             assert taxodist.get_taxonomicon_id("Alpha") is None
@@ -2208,6 +2211,9 @@ def test_taxo_from_lineages_builds_offline_resolution_and_validates():
         lambda: taxodist.taxo_from_lineages({"": ["Root"]}),
         lambda: taxodist.taxo_from_lineages({"Alpha": []}),
         lambda: taxodist.taxo_from_lineages({"Alpha": ["Root", ""]}),
+        lambda: taxodist.taxo_from_lineages({"Alpha": ["Root", " "]}),
+        lambda: taxodist.taxo_from_lineages({"Alpha": ["Root", None]}),
+        lambda: taxodist.taxo_from_lineages({"Alpha": ["Root", ["unhashable"]]}),
         lambda: taxodist.taxo_from_lineages({"Alpha": ["Root"]}, source=""),
         lambda: taxodist.taxo_from_lineages({"Alpha": ["Root"]}, ids=1),
         lambda: taxodist.taxo_from_lineages({"Alpha": ["Root"]}, ids={}),

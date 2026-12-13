@@ -1,3 +1,4 @@
+﻿import os
 import re
 import warnings
 from collections.abc import Mapping
@@ -8,6 +9,7 @@ import pandas as pd
 from .fetch import (
     get_lineage, get_taxonomicon_id, lineage_ranks, _lookup_taxonomicon_id,
 )
+from .fetch import _message
 
 #: Supported distance metrics (see taxo_distance()).
 METRICS = ("reciprocal", "path", "wu_palmer", "ranked")
@@ -21,6 +23,33 @@ _DEFAULT_RANK_LEVELS = (
 #: genus). Equivalent of the R option ``taxodist.rank_levels``; for example
 #: ``taxodist.distance.RANK_LEVELS = ["kingdom", "phylum", "class", "order"]``.
 RANK_LEVELS = list(_DEFAULT_RANK_LEVELS)
+
+
+_METRIC_CODES = {"reciprocal": 0, "path": 1, "wu_palmer": 2, "ranked": 3}
+
+
+def _load_extension():
+    """
+    The optional compiled kernel (``taxodist._pairwise``, built from
+    ``_pairwise.c`` when a compiler is available), or None. Setting the
+    environment variable ``TAXODIST_NO_EXTENSION`` to a non-empty value
+    forces the pure NumPy implementation.
+    """
+    if os.environ.get("TAXODIST_NO_EXTENSION"):
+        return None
+    try:
+        from . import _pairwise
+    except ImportError:
+        return None
+    return _pairwise
+
+
+_extension = _load_extension()
+
+
+def extension_available():
+    """True if the compiled pairwise kernel is in use."""
+    return _extension is not None
 
 
 def _match_metric(metric):
@@ -120,19 +149,28 @@ def _metric_values(h, da, db, metric):
     h = np.asarray(h, dtype=float)
     da = np.asarray(da, dtype=float)
     db = np.asarray(db, dtype=float)
-    h, da, db = np.broadcast_arrays(h, da, db)
     with np.errstate(divide="ignore", invalid="ignore"):
         if metric == "reciprocal":
             values = 1.0 / h
         elif metric == "path":
-            values = np.where(h == 0, np.inf, da + db - 2 * h)
+            values = np.asarray(da + db, dtype=float)
+            values -= 2 * h
         elif metric == "wu_palmer":
-            values = 1.0 - 2.0 * h / (da + db)
+            values = np.asarray(da + db, dtype=float)
+            np.divide(2.0 * h, values, out=values)
+            np.subtract(1.0, values, out=values)
         elif metric == "ranked":
-            values = np.where(h == 0, np.inf, (da + db - 2 * h) / 2.0)
+            values = np.asarray(da + db, dtype=float)
+            values -= 2 * h
+            values /= 2.0
         else:  # pragma: no cover - validated by _match_metric()
             raise ValueError(f"Unknown distance metric {metric!r}")
-    values = np.array(values, dtype=float)
+    shape = np.broadcast_shapes(h.shape, da.shape, db.shape)
+    values = np.asarray(values, dtype=float)
+    if values.shape != shape:
+        values = np.broadcast_to(values, shape).copy()
+    if metric in ("path", "ranked"):
+        values = np.where(h == 0, np.inf, values)
     values[(h > 0) & (h == da) & (h == db)] = 0.0
     return values
 
@@ -294,10 +332,10 @@ def taxo_distance(taxon_a, taxon_b, verbose=False, metric="reciprocal"):
     lin_b, ranks_b = _lineage_for_metric(taxon_b, metric, verbose=verbose)
 
     if lin_a is None:
-        print(f"Error: Could not retrieve lineage for {taxon_a}")
+        _message(f"Error: Could not retrieve lineage for {taxon_a}")
         return None
     if lin_b is None:
-        print(f"Error: Could not retrieve lineage for {taxon_b}")
+        _message(f"Error: Could not retrieve lineage for {taxon_b}")
         return None
 
     return _compute_distance(
@@ -390,11 +428,11 @@ def _distance_matrix_impl(taxa, verbose, progress, metric, levels):
     n = len(labels)
 
     if progress:
-        print(f"Computing distances for {n * (n - 1) // 2} pairs...")
+        _message(f"Computing distances for {n * (n - 1) // 2} pairs...")
     mat = _pairwise_block(lineages, metric)
     np.fill_diagonal(mat, 0.0)
     if progress:
-        print("Done.")
+        _message("Done.")
 
     result = pd.DataFrame(mat, index=labels, columns=labels, copy=False)
     result.attrs["metric"] = metric
@@ -507,7 +545,7 @@ def _matrix_input_ranked(taxa, verbose=False, progress=True, ranks=False):
 
     labels = list(taxa)
     if progress:
-        print(f"Fetching {len(labels)} lineages...")
+        _message(f"Fetching {len(labels)} lineages...")
     lineages, rank_lists = [], []
     for t in labels:
         if t is None or (isinstance(t, float) and np.isnan(t)):
@@ -521,7 +559,7 @@ def _matrix_input_ranked(taxa, verbose=False, progress=True, ranks=False):
             lineages.append(get_lineage(t, verbose=verbose))
             rank_lists.append(None)
     if progress:
-        print("Lineages fetched.")
+        _message("Lineages fetched.")
     return labels, lineages, rank_lists
 
 
@@ -533,18 +571,44 @@ def _prefix_node_ids(lineages):
     identifiers at ``d`` are equal, and equality at ``d`` implies equality at
     every shallower depth, so the MRCA depth of two taxa is the number of
     depths at which their identifiers agree. Missing depths are ``-1``.
+
+    As in R's ``.prefix_node_ids()``, node names become integer codes once;
+    the key of a node is then the numeric combination of its parent's
+    identifier and its own code, which is exact (both are far below 2**31)
+    and much cheaper to match than tuples of strings.
     """
-    lengths = [0 if lineage is None else len(lineage) for lineage in lineages]
-    max_depth = max(lengths, default=0)
-    ids = np.full((len(lineages), max_depth), -1, dtype=np.int64)
-    codes = {}
-    for row, lineage in enumerate(lineages):
-        parent = -1
-        for depth, node in enumerate(lineage or ()):
-            key = (depth, parent, node)
-            parent = codes.setdefault(key, len(codes))
-            ids[row, depth] = parent
-    return ids, np.asarray(lengths, dtype=np.int64)
+    lengths = np.array(
+        [0 if lineage is None else len(lineage) for lineage in lineages],
+        dtype=np.int64,
+    )
+    n = len(lineages)
+    max_depth = int(lengths.max()) if n else 0
+    ids = np.full((n, max_depth), -1, dtype=np.int64)
+    if max_depth == 0:
+        return ids, lengths
+    names = {}
+    codes = np.fromiter(
+        (
+            names.setdefault(node, len(names))
+            for lineage in lineages if lineage is not None
+            for node in lineage
+        ),
+        dtype=np.int64,
+        count=int(lengths.sum()),
+    )
+    base = len(names) + 1
+    owner = np.repeat(np.arange(n), lengths)
+    starts = np.cumsum(lengths) - lengths
+    depth = np.arange(len(codes)) - np.repeat(starts, lengths)
+    parent = np.zeros(n, dtype=np.int64)
+    for d in range(max_depth):
+        at_depth = depth == d
+        rows = owner[at_depth]
+        key = parent[rows] * base + codes[at_depth]
+        node = np.unique(key, return_inverse=True)[1].astype(np.int64).ravel()
+        ids[rows, d] = node
+        parent[rows] = node + 1
+    return ids, lengths
 
 
 def _mrca_index(ids, lengths):
@@ -636,6 +700,15 @@ def _indexed_distances(lineages, rows, columns, metric):
     ids, lengths = _prefix_node_ids(lineages)
     index = _mrca_index(ids, lengths)
     missing = np.array([lineage is None for lineage in lineages], dtype=bool)
+    if _extension is not None:
+        n_cols = len(lengths[columns])
+        out = np.empty((len(rows), n_cols))
+        start, stop, _ = columns.indices(len(lineages))
+        _extension.pairwise(
+            index["adj"], index["pos"], index["lens"], missing,
+            _METRIC_CODES[metric], rows.start, rows.stop, start, stop, out,
+        )
+        return out
     col_lengths = lengths[columns]
     out = np.empty((len(rows), len(col_lengths)))
     block = max(1, 2 ** 20 // max(len(col_lengths), 1))
@@ -679,7 +752,7 @@ def closest_relative(taxon, candidates, verbose=False, metric="reciprocal"):
     candidates = _as_taxon_list(candidates)
     query_lin, query_ranks = _lineage_for_metric(taxon, metric, verbose=verbose)
     if query_lin is None:
-        print(f"Error: Could not retrieve lineage for {taxon}")
+        _message(f"Error: Could not retrieve lineage for {taxon}")
         return None
 
     if len(candidates) == 0:
@@ -743,7 +816,7 @@ def focal_distances(focal, community, verbose=False, progress=True,
     community = _as_taxon_list(community)
     focal_lin, focal_ranks = _lineage_for_metric(focal, metric, verbose=verbose)
     if focal_lin is None:
-        print(f"Error: Could not retrieve lineage for {focal}")
+        _message(f"Error: Could not retrieve lineage for {focal}")
         return None
 
     if len(community) == 0:
@@ -757,12 +830,12 @@ def focal_distances(focal, community, verbose=False, progress=True,
         return result
 
     if progress:
-        print(f"Computing focal distances for {len(community)} taxa...")
+        _message(f"Computing focal distances for {len(community)} taxa...")
 
     results = []
     for i, taxon in enumerate(community):
         if progress:
-            print(f"  [{i + 1}/{len(community)}] {taxon}")
+            _message(f"  [{i + 1}/{len(community)}] {taxon}")
 
         cand_lin, cand_ranks = _lineage_for_metric(taxon, metric, verbose=verbose)
         if cand_lin is None:
@@ -785,7 +858,7 @@ def focal_distances(focal, community, verbose=False, progress=True,
             })
 
     if progress:
-        print("Done.")
+        _message("Done.")
 
     df = pd.DataFrame(results, columns=["taxon", "distance", "mrca", "mrca_depth"])
     df["distance"] = df["distance"].astype("float64")
