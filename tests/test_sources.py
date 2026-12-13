@@ -134,7 +134,8 @@ def new_source_fixture(source, url):
             name = f"itis_tsn_{fixture_last(url, r'^.*[?&]q=tsn%3A([0-9]+).*$')}.json"
         else:
             query = urllib.parse.unquote(fixture_query(url, "q"))
-            name = f"itis_search_{fixture_slug(re.sub(r'^nameWOInd:\"(.*)\"$', r'\1', query))}.json"
+            query = re.sub(r'^nameWOInd:"(.*)"$', r"\1", query)
+            name = f"itis_search_{fixture_slug(query)}.json"
     elif source == "inat":
         if "/taxa/autocomplete?" in url:
             name = f"inat_search_{fixture_slug(fixture_query(url, 'q'))}.json"
